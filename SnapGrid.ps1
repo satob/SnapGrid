@@ -265,10 +265,10 @@ function Get-Cells {
     for ($r = 0; $r -lt 3; $r++) {
         for ($c = 0; $c -lt 3; $c++) {
             $cells.Add([pscustomobject]@{
-                X = $xs[$c]
+                X = $xs[$c] - 7
                 Y = $ys[$r]
-                W = $xs[$c + 1] - $xs[$c]
-                H = $ys[$r + 1] - $ys[$r]
+                W = $xs[$c + 1] - $xs[$c] + 15
+                H = $ys[$r + 1] - $ys[$r] + 8
             })
         }
     }
