@@ -349,10 +349,11 @@ function Show-Frame {
     param($Lines)
     $h = [Console]::WindowHeight
     $w = [Console]::WindowWidth
-    $target = [Math]::Min(24, $h - 1)
+    $target = [Math]::Min($Lines.Count, [Math]::Min(24, $h - 1))
+    if ($target -lt $script:LastFrameRows) { [Console]::Clear() }
     [Console]::SetCursorPosition(0, 0)
     for ($i = 0; $i -lt $target; $i++) {
-        $segs = if ($i -lt $Lines.Count) { $Lines[$i] } else { @((New-Seg '')) }
+        $segs = $Lines[$i]
         $col = 0
         foreach ($seg in $segs) {
             if ($col -ge ($w - 1)) { break }
@@ -368,8 +369,9 @@ function Show-Frame {
             }
         }
         if ($col -lt ($w - 1)) { [Console]::Write(' ' * (($w - 1) - $col)) }
-        if ($i -lt $target - 1) { [Console]::Write("`n") }
+        if ($i -lt $target - 1) { [Console]::Write("`r`n") }
     }
+    $script:LastFrameRows = $target
 }
 
 function Invoke-GridSelector {
@@ -471,6 +473,7 @@ if ([Console]::IsInputRedirected) {
 }
 
 $script:FrameHeight = [Math]::Min(24, [Console]::WindowHeight - 1)
+$script:LastFrameRows = 0
 if ($script:FrameHeight -lt 17 -or [Console]::WindowWidth -lt 40) {
     Write-Host 'コンソールウィンドウを広げてください (最低 高さ 18 行 / 幅 40 桁)。' -ForegroundColor Yellow
     return
