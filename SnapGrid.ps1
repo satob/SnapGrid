@@ -41,6 +41,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# コンソール出力を UTF-8 にする。日本語環境の既定 (CP932) では
+# ウィンドウタイトルの絵文字が「?」に化けるため (例: ? Claude Code)。
+# Windows Terminal / conhost の両方で安全。
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+
 # ---------------------------------------------------------------------------
 # Win32 (P/Invoke) ヘルパー
 # ---------------------------------------------------------------------------
