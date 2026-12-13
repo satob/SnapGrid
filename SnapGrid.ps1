@@ -113,6 +113,15 @@ public static class SnapGridNative
     [DllImport("kernel32.dll")]
     private static extern bool SetProcessDPIAware();
 
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetPackageFamilyName")]
+    private static extern int GetPackageFamilyName(IntPtr hProcess, ref uint packageFamilyNameLength, StringBuilder packageFamilyName);
+
     [DllImport("user32.dll")]
     private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
@@ -133,6 +142,41 @@ public static class SnapGridNative
         "Windows.UI.Core.CoreWindow", "ApplicationManager_DesktopShellWindow",
         "ForegroundStaging", "MultitaskingViewFrame", "XamlExplorerHostIslandWindow"
     };
+
+    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    private const int ERROR_INSUFFICIENT_BUFFER = 122;
+
+    private static readonly Dictionary<string, string> SkipProcessPackageFamilies = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        { "WDADesktopService", "Microsoft.SurfaceWirelessDisplayAdapter_8wekyb3d8bbwe" }
+    };
+
+    private static string GetProcessPackageFamilyName(uint processId)
+    {
+        IntPtr process = IntPtr.Zero;
+        try
+        {
+            process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, processId);
+            if (process == IntPtr.Zero) return null;
+
+            uint length = 0;
+            int result = GetPackageFamilyName(process, ref length, null);
+            if (result != ERROR_INSUFFICIENT_BUFFER || length == 0) return null;
+
+            var familyName = new StringBuilder((int)length);
+            result = GetPackageFamilyName(process, ref length, familyName);
+            if (result != 0) return null;
+            return familyName.ToString();
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (process != IntPtr.Zero) CloseHandle(process);
+        }
+    }
 
     // 高 DPI 環境でも物理ピクセル座標で扱えるようにする。
     // SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) = -4
@@ -185,6 +229,13 @@ public static class SnapGridNative
             GetWindowThreadProcessId(hWnd, out pid);
             string pname = "";
             try { pname = Process.GetProcessById((int)pid).ProcessName; } catch { }
+
+            string excludedPackageFamily;
+            if (SkipProcessPackageFamilies.TryGetValue(pname, out excludedPackageFamily))
+            {
+                string packageFamily = GetProcessPackageFamilyName(pid);
+                if (packageFamily != null && string.Equals(packageFamily, excludedPackageFamily, StringComparison.OrdinalIgnoreCase)) return true;
+            }
 
             list.Add(new WindowInfo {
                 Handle = hWnd, Title = title, ProcessName = pname, ProcessId = pid,
