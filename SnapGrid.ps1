@@ -48,11 +48,99 @@ $csharp = @'
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 
 public static class SnapGridNative
 {
+    private const uint CT_CTYPE3 = 4;
+    private const ushort C3_HIRAGANA = 0x0020;
+    private const ushort C3_FULLWIDTH = 0x0080;
+    private const ushort C3_IDEOGRAPH = 0x0100;
+    private const ushort C3_WIDE_MASK = C3_HIRAGANA | C3_FULLWIDTH | C3_IDEOGRAPH;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetStringTypeW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetStringType(uint dwInfoType, string lpSrcStr, int cchSrc, [Out] ushort[] lpCharType);
+
+    private static ushort[] GetCharacterTypes(string text)
+    {
+        var types = new ushort[text.Length];
+        if (text.Length > 0 && !GetStringType(CT_CTYPE3, text, text.Length, types))
+            Array.Clear(types, 0, types.Length);
+        return types;
+    }
+
+    private static bool IsZeroWidthCategory(UnicodeCategory category)
+    {
+        return category == UnicodeCategory.NonSpacingMark ||
+            category == UnicodeCategory.SpacingCombiningMark ||
+            category == UnicodeCategory.EnclosingMark ||
+            category == UnicodeCategory.Format;
+    }
+
+    private static bool IsWideSupplementary(int codePoint)
+    {
+        return (codePoint >= 0x1F000 && codePoint <= 0x1FAFF) ||
+            (codePoint >= 0x20000 && codePoint <= 0x3FFFD);
+    }
+
+    private static int CountDisplayCells(string text, ushort[] types)
+    {
+        int width = 0;
+        for (int i = 0; i < text.Length;)
+        {
+            int length = char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]) ? 2 : 1;
+            UnicodeCategory category = CharUnicodeInfo.GetUnicodeCategory(text, i);
+            if (!IsZeroWidthCategory(category))
+            {
+                ushort type = types[i];
+                if (length == 2) type |= types[i + 1];
+                int codePoint = length == 2 ? char.ConvertToUtf32(text, i) : text[i];
+                width += ((type & C3_WIDE_MASK) != 0 || (length == 2 && IsWideSupplementary(codePoint))) ? 2 : 1;
+            }
+            i += length;
+        }
+        return width;
+    }
+
+    public static int GetDisplayCellWidth(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return 0;
+        return CountDisplayCells(text, GetCharacterTypes(text));
+    }
+
+    public static string TruncateDisplayCells(string text, int maxWidth, string suffix)
+    {
+        if (string.IsNullOrEmpty(text) || maxWidth <= 0) return string.Empty;
+        ushort[] types = GetCharacterTypes(text);
+        if (CountDisplayCells(text, types) <= maxWidth) return text;
+
+        int suffixWidth = GetDisplayCellWidth(suffix);
+        int textWidth = Math.Max(0, maxWidth - suffixWidth);
+        int width = 0;
+        int length = 0;
+        for (int i = 0; i < text.Length;)
+        {
+            int charLength = char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]) ? 2 : 1;
+            UnicodeCategory category = CharUnicodeInfo.GetUnicodeCategory(text, i);
+            int charWidth = 0;
+            if (!IsZeroWidthCategory(category))
+            {
+                ushort type = types[i];
+                if (charLength == 2) type |= types[i + 1];
+                int codePoint = charLength == 2 ? char.ConvertToUtf32(text, i) : text[i];
+                charWidth = ((type & C3_WIDE_MASK) != 0 || (charLength == 2 && IsWideSupplementary(codePoint))) ? 2 : 1;
+            }
+            if (width + charWidth > textWidth) break;
+            width += charWidth;
+            length = i + charLength;
+            i += charLength;
+        }
+        return text.Substring(0, length) + (suffixWidth <= maxWidth ? suffix : string.Empty);
+    }
+
     public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 
     public class WindowInfo
@@ -370,7 +458,7 @@ function Build-GridFrame {
 
 function Build-ListFrame {
     param($Windows, [int]$Sel, [int]$Offset, [int]$VisibleRows, [int]$CellIndex)
-    $maxw = [Console]::WindowWidth - 2
+    $maxw = [Console]::WindowWidth - 5
     $lines = New-Object System.Collections.Generic.List[object]
     $lines.Add(@((New-Seg '  Windows 3x3 Snap Grid  -  ウィンドウ選択')))
     $lines.Add(@((New-Seg '  ↑↓ / PgUp PgDn / Home End : 移動    Enter : 決定    Esc : 区画選択へ戻る' ([ConsoleColor]::DarkGray))))
@@ -382,7 +470,7 @@ function Build-ListFrame {
     for ($i = $Offset; $i -lt $end; $i++) {
         $w = $Windows[$i]
         $text = "{0,4}. {1}  ({2})" -f ($i + 1), $w.Title, $w.ProcessName
-        if ($text.Length -gt [Console]::WindowWidth - 2) { $text = $text.Substring(0, [Math]::Max(1, [Console]::WindowWidth - 3)) + '…' }
+        $text = [SnapGridNative]::TruncateDisplayCells($text, $maxw, '…')
         if ($i -eq $Sel) {
             $lines.Add(@((New-Seg ('> ' + $text) ([ConsoleColor]::Black) ([ConsoleColor]::Cyan))))
         } else {
@@ -410,13 +498,13 @@ function Show-Frame {
             if ($col -ge ($w - 1)) { break }
             $t = [string]$seg.T
             $remain = ($w - 1) - $col
-            if ($t.Length -gt $remain) { $t = $t.Substring(0, $remain) }
+            $t = [SnapGridNative]::TruncateDisplayCells($t, $remain, '')
             if ($t.Length -gt 0) {
                 if ($null -ne $seg.F) { [Console]::ForegroundColor = $seg.F }
                 if ($null -ne $seg.B) { [Console]::BackgroundColor = $seg.B }
                 [Console]::Write($t)
                 [Console]::ResetColor()
-                $col += $t.Length
+                $col += [SnapGridNative]::GetDisplayCellWidth($t)
             }
         }
         if ($col -lt ($w - 1)) { [Console]::Write(' ' * (($w - 1) - $col)) }
