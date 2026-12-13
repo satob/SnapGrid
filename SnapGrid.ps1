@@ -444,6 +444,7 @@ function Invoke-GridSelector {
 
 function Invoke-WindowSelector {
     param($Windows, [int]$CellIndex)
+    [Console]::Clear()
     $sel = 0
     $offset = 0
     $count = $Windows.Count
