@@ -1,19 +1,26 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    画面を 3x3 のグリッドに分割し、選択したウィンドウ 1 つを指定区画にぴったりはめ込む対話型ツール。
+    画面をグリッド (既定 3x3) に分割し、選択したウィンドウ 1 つを指定区画にぴったりはめ込む対話型ツール。
 
 .DESCRIPTION
     - 追加ソフト不要。Windows 標準の PowerShell だけで動作します (PowerToys 等は不要)。
-    - まず矢印キーで 3x3 グリッドの配置先を選び、次にウィンドウ一覧から
+    - まず矢印キーでグリッドの配置先を選び、次にウィンドウ一覧から
       はめ込みたいウィンドウを 1 つだけ矢印キーで選びます。
+    - -Columns / -Rows で横・縦の分割数を独立に指定できます (既定は 3x3)。
     - 選択したウィンドウ以外のサイズ・位置は一切変更しません。
+
+.PARAMETER Columns
+    横方向の分割数 (1〜20)。既定は 3。
+
+.PARAMETER Rows
+    縦方向の分割数 (1〜20)。既定は 3。
 
 .PARAMETER MonitorIndex
     使用するモニターの番号 (0 始まり)。既定はプライマリモニター。
 
 .PARAMETER WholeScreen
-    作業領域 (タスクバーを除く) ではなく画面全体を 3x3 に分割します。
+    作業領域 (タスクバーを除く) ではなく画面全体を分割します。
 
 .PARAMETER IncludeMinimized
     最小化中のウィンドウも一覧に含めます。
@@ -22,16 +29,23 @@
     操作対象になり得るウィンドウを一覧表示して終了します (確認用)。
 
 .PARAMETER Preview
-    3x3 グリッドを文字でプレビュー表示して終了します (確認用)。
+    グリッドを文字でプレビュー表示して終了します (確認用)。
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\SnapGrid.ps1
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\SnapGrid.ps1 -MonitorIndex 1 -WholeScreen
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\SnapGrid.ps1 -Columns 4 -Rows 2
 #>
 [CmdletBinding()]
 param(
+    [ValidateRange(1, 20)]
+    [int]$Columns = 3,
+    [ValidateRange(1, 20)]
+    [int]$Rows = 3,
     [int]$MonitorIndex = -1,
     [switch]$WholeScreen,
     [switch]$IncludeMinimized,
@@ -381,39 +395,39 @@ function New-Seg {
 }
 
 function Get-Grid {
-    param($B)
+    param($B, [int]$Columns = 3, [int]$Rows = 3)
     # 幅・高さが正の値でなければエラー
     if ($B.Width -le 0 -or $B.Height -le 0) {
         throw ("Invalid bounds: Width={0} Height={1}" -f $B.Width, $B.Height)
     }
-    # 注意: 配列リテラル内で算術式を混在させると PowerShell が誤解釈するため、
-    #       各座標は明示的に変数へ計算してから配列化する。
-    $w1 = [int][math]::Round($B.Width / 3.0)
-    $w2 = [int][math]::Round(2 * $B.Width / 3.0)
-    $h1 = [int][math]::Round($B.Height / 3.0)
-    $h2 = [int][math]::Round(2 * $B.Height / 3.0)
-
-    $x0 = $B.X
-    $x1 = $B.X + $w1
-    $x2 = $B.X + $w2
-    $x3 = $B.X + $B.Width
-    $y0 = $B.Y
-    $y1 = $B.Y + $h1
-    $y2 = $B.Y + $h2
-    $y3 = $B.Y + $B.Height
+    if ($Columns -lt 1 -or $Rows -lt 1) {
+        throw ("Invalid grid size: Columns={0} Rows={1}" -f $Columns, $Rows)
+    }
+    # 分割位置は「全体を分割数で等分した累積」で計算し、
+    # 端数が出ても最終境界 (右端・下端) が必ず B.X + B.Width / B.Y + B.Height に一致するようにする。
+    $xs = New-Object System.Collections.Generic.List[int]
+    for ($c = 0; $c -le $Columns; $c++) {
+        $xs.Add($B.X + [int][math]::Round($B.Width * $c / [double]$Columns))
+    }
+    $ys = New-Object System.Collections.Generic.List[int]
+    for ($r = 0; $r -le $Rows; $r++) {
+        $ys.Add($B.Y + [int][math]::Round($B.Height * $r / [double]$Rows))
+    }
 
     return [pscustomobject]@{
-        X = @($x0, $x1, $x2, $x3)
-        Y = @($y0, $y1, $y2, $y3)
+        X = $xs.ToArray()
+        Y = $ys.ToArray()
+        Columns = $Columns
+        Rows = $Rows
     }
 }
 
 function New-Region {
-    param([int]$AnchorIndex, [int]$FocusIndex)
-    $ar = [int][math]::Floor($AnchorIndex / 3.0)
-    $ac = $AnchorIndex % 3
-    $fr = [int][math]::Floor($FocusIndex / 3.0)
-    $fc = $FocusIndex % 3
+    param([int]$AnchorIndex, [int]$FocusIndex, [int]$Columns = 3, [int]$Rows = 3)
+    $ar = [int][math]::Floor($AnchorIndex / [double]$Columns)
+    $ac = $AnchorIndex % $Columns
+    $fr = [int][math]::Floor($FocusIndex / [double]$Columns)
+    $fc = $FocusIndex % $Columns
     $row = [math]::Min($ar, $fr)
     $col = [math]::Min($ac, $fc)
     return [pscustomobject]@{
@@ -421,7 +435,50 @@ function New-Region {
         Col = $col
         RowSpan = ([math]::Max($ar, $fr) - $row + 1)
         ColSpan = ([math]::Max($ac, $fc) - $col + 1)
+        Columns = $Columns
+        Rows = $Rows
     }
+}
+
+function Get-CenterCellIndex {
+    param([int]$Columns, [int]$Rows)
+    return ([int][math]::Floor($Rows / 2.0) * $Columns + [int][math]::Floor($Columns / 2.0))
+}
+
+function Get-ConsoleDimensions {
+    $w = 0
+    $h = 0
+    # ホストによっては [Console]::WindowWidth/Height が実際の表示ウィンドウと一致しない
+    # (表示領域より大きい値を返す) ことがあるため、$Host.UI.RawUI.WindowSize を優先する。
+    try {
+        $size = $Host.UI.RawUI.WindowSize
+        if ($size.Width -gt 0 -and $size.Height -gt 0) {
+            $w = [int]$size.Width
+            $h = [int]$size.Height
+        }
+    } catch { }
+    if ($w -le 0) { try { $w = [Console]::WindowWidth } catch { } }
+    if ($h -le 0) { try { $h = [Console]::WindowHeight } catch { } }
+    return [pscustomobject]@{ Width = $w; Height = $h }
+}
+
+function Get-GridCellMetrics {
+    param([int]$Columns, [int]$Rows)
+    # 1 セルの幅: 既定は 10 桁。区画番号の最大桁数 + 拡張選択時の [n] 表記が収まる幅を最小とし、
+    # 枠全体の幅 Columns * (cellW + 1) + 1 がコンソール幅に収まる範囲で縮める。
+    $digits = ([string]($Columns * $Rows)).Length
+    $minCellW = [Math]::Max(4, $digits + 2)
+    $cellW = 10
+    $dims = Get-ConsoleDimensions
+    if ($dims.Width -gt 0) {
+        $fit = [int][math]::Floor(($dims.Width - 2) / [double]$Columns) - 1
+        $cellW = [Math]::Max($minCellW, [Math]::Min(10, $fit))
+    }
+    # 1 セルの高さ: 既定は 3 行。枠全体の行数 Rows * cellH + Rows + 5 が
+    # 24 行 (Show-Frame の上限) に収まらなければ 1 行に縮める。
+    $cellH = 3
+    if (($Rows * $cellH + $Rows + 5) -gt 24) { $cellH = 1 }
+    return [pscustomobject]@{ CellW = $cellW; CellH = $cellH; MinCellW = $minCellW }
 }
 
 function Get-RegionRect {
@@ -443,7 +500,7 @@ function Get-RegionCells {
     $cells = New-Object System.Collections.Generic.List[string]
     for ($r = $Region.Row; $r -lt ($Region.Row + $Region.RowSpan); $r++) {
         for ($c = $Region.Col; $c -lt ($Region.Col + $Region.ColSpan); $c++) {
-            $cells.Add([string]($r * 3 + $c + 1))
+            $cells.Add([string]($r * $Region.Columns + $c + 1))
         }
     }
     return ($cells -join ',')
@@ -467,77 +524,88 @@ function Get-RegionText {
 }
 
 function Build-GridFrame {
-    param($Region, [switch]$Expanding, [int]$AnchorIndex = -1, [int]$CellW = 10)
+    param($Region, [switch]$Expanding, [int]$AnchorIndex = -1, [int]$Columns = 3, [int]$Rows = 3, [int]$CellW = 10, [int]$CellH = 3)
     $cw = $CellW
-    $top    = [string]::Concat('┌', ((('─' * $cw) + '┬') * 2), ('─' * $cw), '┐')
-    $mid    = [string]::Concat('├', ((('─' * $cw) + '┼') * 2), ('─' * $cw), '┤')
-    $bottom = [string]::Concat('└', ((('─' * $cw) + '┴') * 2), ('─' * $cw), '┘')
+    $ch = [Math]::Max(1, $CellH)
+    $labelRow = [int][math]::Floor($ch / 2.0)
+
+    $cells = New-Object System.Collections.Generic.List[string]
+    for ($c = 0; $c -lt $Columns; $c++) { $cells.Add('─' * $cw) }
+    $cellArr = $cells.ToArray()
+    $top    = '┌' + ($cellArr -join '┬') + '┐'
+    $mid    = '├' + ($cellArr -join '┼') + '┤'
+    $bottom = '└' + ($cellArr -join '┴') + '┘'
 
     $r0 = $Region.Row
     $c0 = $Region.Col
     $r1 = $Region.Row + $Region.RowSpan
     $c1 = $Region.Col + $Region.ColSpan
+    $selFg = [ConsoleColor]::Black
+    $selBg = [ConsoleColor]::Cyan
+    $lineColor = [ConsoleColor]::DarkGray
 
     $lines = New-Object System.Collections.Generic.List[object]
-    $lines.Add(@((New-Seg '  Windows 3x3 Snap Grid')))
+    $lines.Add(@((New-Seg ('  Windows {0}x{1} Snap Grid' -f $Columns, $Rows))))
     $help = if ($Expanding) { '  矢印 : 範囲指定   Space / Enter : 決定   Esc : 単一選択へ戻る' } else { '  矢印 : 区画選択   Space : 拡張選択   Enter : 決定   Esc / Ctrl+C : 中止' }
-    $lines.Add(@((New-Seg $help ([ConsoleColor]::DarkGray))))
-    $lines.Add(@((New-Seg $top ([ConsoleColor]::DarkGray))))
+    $lines.Add(@((New-Seg $help $lineColor)))
+    $lines.Add(@((New-Seg $top $lineColor)))
 
-    for ($r = 0; $r -lt 3; $r++) {
+    for ($r = 0; $r -lt $Rows; $r++) {
         $inRow = ($r -ge $r0 -and $r -lt $r1)
-        for ($rowInCell = 0; $rowInCell -lt 3; $rowInCell++) {
+        for ($rowInCell = 0; $rowInCell -lt $ch; $rowInCell++) {
             $segs = New-Object System.Collections.Generic.List[object]
-            $segs.Add((New-Seg '│' ([ConsoleColor]::DarkGray)))
-            for ($c = 0; $c -lt 3; $c++) {
-                $idx = $r * 3 + $c
+            $segs.Add((New-Seg '│' $lineColor))
+            for ($c = 0; $c -lt $Columns; $c++) {
+                $idx = $r * $Columns + $c
                 $inner = ' ' * $cw
-                if ($rowInCell -eq 1) {
+                if ($rowInCell -eq $labelRow) {
                     $num = if ($Expanding -and $idx -eq $AnchorIndex) { '[' + ($idx + 1) + ']' } else { [string]($idx + 1) }
                     $padLeft = [int][math]::Floor(($cw - $num.Length) / 2)
                     $inner = (' ' * $padLeft) + $num + (' ' * ($cw - $padLeft - $num.Length))
                 }
-                if ($inRow -and $c -ge $c0 -and $c -lt $c1) {
-                    $segs.Add((New-Seg $inner ([ConsoleColor]::Black) ([ConsoleColor]::Cyan)))
+                $isSel = ($inRow -and $c -ge $c0 -and $c -lt $c1)
+                if ($isSel) {
+                    $segs.Add((New-Seg $inner $selFg $selBg))
                     if ($c -lt ($c1 - 1)) {
-                        $segs.Add((New-Seg ' ' ([ConsoleColor]::Black) ([ConsoleColor]::Cyan)))
+                        $segs.Add((New-Seg ' ' $selFg $selBg))
                     } else {
-                        $segs.Add((New-Seg '│' ([ConsoleColor]::DarkGray)))
+                        $segs.Add((New-Seg '│' $lineColor))
                     }
                 } else {
                     $segs.Add((New-Seg $inner))
-                    $segs.Add((New-Seg '│' ([ConsoleColor]::DarkGray)))
+                    $segs.Add((New-Seg '│' $lineColor))
                 }
             }
             $lines.Add($segs.ToArray())
         }
-        if ($r -lt 2) {
+        if ($r -lt ($Rows - 1)) {
             if ($r -ge $r0 -and ($r + 1) -lt $r1) {
                 $segs = New-Object System.Collections.Generic.List[object]
-                $segs.Add((New-Seg '├' ([ConsoleColor]::DarkGray)))
-                for ($c = 0; $c -lt 3; $c++) {
-                    if ($c -ge $c0 -and $c -lt $c1) {
-                        $segs.Add((New-Seg (' ' * $cw) ([ConsoleColor]::Black) ([ConsoleColor]::Cyan)))
+                $segs.Add((New-Seg '├' $lineColor))
+                for ($c = 0; $c -lt $Columns; $c++) {
+                    $isSel = ($c -ge $c0 -and $c -lt $c1)
+                    if ($isSel) {
+                        $segs.Add((New-Seg (' ' * $cw) $selFg $selBg))
                     } else {
-                        $segs.Add((New-Seg ('─' * $cw) ([ConsoleColor]::DarkGray)))
+                        $segs.Add((New-Seg ('─' * $cw) $lineColor))
                     }
-                    if ($c -lt 2) {
-                        if ($c -ge $c0 -and ($c + 1) -lt $c1) {
-                            $segs.Add((New-Seg ' ' ([ConsoleColor]::Black) ([ConsoleColor]::Cyan)))
+                    if ($c -lt ($Columns - 1)) {
+                        if ($isSel -and ($c + 1) -lt $c1) {
+                            $segs.Add((New-Seg ' ' $selFg $selBg))
                         } else {
-                            $segs.Add((New-Seg '┼' ([ConsoleColor]::DarkGray)))
+                            $segs.Add((New-Seg '┼' $lineColor))
                         }
                     }
                 }
-                $segs.Add((New-Seg '┤' ([ConsoleColor]::DarkGray)))
+                $segs.Add((New-Seg '┤' $lineColor))
                 $lines.Add($segs.ToArray())
             } else {
-                $lines.Add(@((New-Seg $mid ([ConsoleColor]::DarkGray))))
+                $lines.Add(@((New-Seg $mid $lineColor)))
             }
         }
     }
 
-    $lines.Add(@((New-Seg $bottom ([ConsoleColor]::DarkGray))))
+    $lines.Add(@((New-Seg $bottom $lineColor)))
     $lines.Add(@((New-Seg '')))
     if ($Expanding) {
         $status = '  拡張モード : {0}  起点 区画 {1}' -f (Get-RegionText $Region), ($AnchorIndex + 1)
@@ -549,10 +617,10 @@ function Build-GridFrame {
 }
 
 function Build-ListFrame {
-    param($Windows, [int]$Sel, [int]$Offset, [int]$VisibleRows, $Region)
-    $maxw = [Console]::WindowWidth - 5
+    param($Windows, [int]$Sel, [int]$Offset, [int]$VisibleRows, $Region, [int]$Columns = 3, [int]$Rows = 3)
+    $maxw = (Get-ConsoleDimensions).Width - 5
     $lines = New-Object System.Collections.Generic.List[object]
-    $lines.Add(@((New-Seg '  Windows 3x3 Snap Grid  -  ウィンドウ選択')))
+    $lines.Add(@((New-Seg ('  Windows {0}x{1} Snap Grid  -  ウィンドウ選択' -f $Columns, $Rows))))
     $lines.Add(@((New-Seg '  ↑↓ / PgUp PgDn / Home End : 移動    Enter : 決定    Esc : 区画選択へ戻る' ([ConsoleColor]::DarkGray))))
     $lines.Add(@((New-Seg '')))
     $lines.Add(@((New-Seg ("  {0} にはめ込むウィンドウを選んでください" -f (Get-RegionLabel $Region)) ([ConsoleColor]::Cyan))))
@@ -578,8 +646,9 @@ function Build-ListFrame {
 
 function Show-Frame {
     param($Lines)
-    $h = [Console]::WindowHeight
-    $w = [Console]::WindowWidth
+    $dims = Get-ConsoleDimensions
+    $h = $dims.Height
+    $w = $dims.Width
     $target = [Math]::Min($Lines.Count, [Math]::Min(24, $h - 1))
     if ($target -lt $script:LastFrameRows) { [Console]::Clear() }
     [Console]::SetCursorPosition(0, 0)
@@ -606,31 +675,33 @@ function Show-Frame {
 }
 
 function Invoke-GridSelector {
-    $anchor = 4  # 中央から開始
-    $focus = 4
+    param([int]$Columns = 3, [int]$Rows = 3)
+    $focus = Get-CenterCellIndex -Columns $Columns -Rows $Rows
+    $anchor = $focus
     $expanding = $false
+    $metrics = Get-GridCellMetrics -Columns $Columns -Rows $Rows
     while ($true) {
         if ($expanding) {
-            $region = New-Region -AnchorIndex $anchor -FocusIndex $focus
+            $region = New-Region -AnchorIndex $anchor -FocusIndex $focus -Columns $Columns -Rows $Rows
             $anchorIndex = $anchor
         } else {
-            $region = New-Region -AnchorIndex $focus -FocusIndex $focus
+            $region = New-Region -AnchorIndex $focus -FocusIndex $focus -Columns $Columns -Rows $Rows
             $anchorIndex = -1
         }
-        Show-Frame -Lines (Build-GridFrame -Region $region -Expanding:$expanding -AnchorIndex $anchorIndex)
+        Show-Frame -Lines (Build-GridFrame -Region $region -Expanding:$expanding -AnchorIndex $anchorIndex -Columns $Columns -Rows $Rows -CellW $metrics.CellW -CellH $metrics.CellH)
         $k = [Console]::ReadKey($true)
         if (($k.Modifiers -band [ConsoleModifiers]::Control) -and $k.Key -eq [ConsoleKey]::C) { return $null }
         switch ([string]$k.Key) {
-            'LeftArrow'  { if (($focus % 3) -gt 0) { $focus-- } }
-            'RightArrow' { if (($focus % 3) -lt 2) { $focus++ } }
-            'UpArrow'    { if ($focus -ge 3) { $focus -= 3 } }
-            'DownArrow'  { if ($focus -le 5) { $focus += 3 } }
+            'LeftArrow'  { if (($focus % $Columns) -gt 0) { $focus-- } }
+            'RightArrow' { if (($focus % $Columns) -lt ($Columns - 1)) { $focus++ } }
+            'UpArrow'    { if ($focus -ge $Columns) { $focus -= $Columns } }
+            'DownArrow'  { if ($focus -lt ($Columns * ($Rows - 1))) { $focus += $Columns } }
             'Spacebar'   {
-                if ($expanding) { return (New-Region -AnchorIndex $anchor -FocusIndex $focus) }
+                if ($expanding) { return (New-Region -AnchorIndex $anchor -FocusIndex $focus -Columns $Columns -Rows $Rows) }
                 $expanding = $true
                 $anchor = $focus
             }
-            'Enter'      { return (New-Region -AnchorIndex $anchor -FocusIndex $focus) }
+            'Enter'      { return (New-Region -AnchorIndex $anchor -FocusIndex $focus -Columns $Columns -Rows $Rows) }
             'Escape'     {
                 if ($expanding) {
                     $expanding = $false
@@ -645,19 +716,19 @@ function Invoke-GridSelector {
 }
 
 function Invoke-WindowSelector {
-    param($Windows, $Region)
+    param($Windows, $Region, [int]$Columns = 3, [int]$Rows = 3)
     [Console]::Clear()
     $sel = 0
     $offset = 0
     $count = $Windows.Count
     while ($true) {
-        $h = [Math]::Min(24, [Console]::WindowHeight - 1)
+        $h = [Math]::Min(24, (Get-ConsoleDimensions).Height - 1)
         $visible = [Math]::Max(3, $h - 7)
         if ($sel -lt $offset) { $offset = $sel }
         if ($sel -ge ($offset + $visible)) { $offset = $sel - $visible + 1 }
         if ($offset -lt 0) { $offset = 0 }
 
-        Show-Frame -Lines (Build-ListFrame -Windows $Windows -Sel $sel -Offset $offset -VisibleRows $visible -Region $Region)
+        Show-Frame -Lines (Build-ListFrame -Windows $Windows -Sel $sel -Offset $offset -VisibleRows $visible -Region $Region -Columns $Columns -Rows $Rows)
         $k = [Console]::ReadKey($true)
         if (($k.Modifiers -band [ConsoleModifiers]::Control) -and $k.Key -eq [ConsoleKey]::C) { return -1 }
         switch ([string]$k.Key) {
@@ -687,9 +758,21 @@ if ($ListWindows) {
     return
 }
 
+# 指定した分割数のグリッドが今のコンソールに収まるかを確認する (プレビュー・対話型の両方で共通)
+$consoleDims = Get-ConsoleDimensions
+$metrics = Get-GridCellMetrics -Columns $Columns -Rows $Rows
+$frameRows = $Rows * $metrics.CellH + $Rows + 5
+$minWidth = $Columns * ($metrics.MinCellW + 1) + 1
+$maxFrameRows = [Math]::Min(24, $consoleDims.Height - 1)
+if ($consoleDims.Width -lt $minWidth -or $frameRows -gt $maxFrameRows) {
+    Write-Host ("{0}行 x {1}列 のグリッドを表示するにはコンソールウィンドウを広げるか分割数を減らしてください (必要: 高さ {2} 行以上 / 幅 {3} 桁以上。現在: 高さ {4} 行 / 幅 {5} 桁)。" -f $Rows, $Columns, ($frameRows + 1), $minWidth, $consoleDims.Height, $consoleDims.Width) -ForegroundColor Yellow
+    return
+}
+
 if ($Preview) {
-    $region = New-Region -AnchorIndex 4 -FocusIndex 4
-    foreach ($line in (Build-GridFrame -Region $region)) {
+    $center = Get-CenterCellIndex -Columns $Columns -Rows $Rows
+    $region = New-Region -AnchorIndex $center -FocusIndex $center -Columns $Columns -Rows $Rows
+    foreach ($line in (Build-GridFrame -Region $region -Columns $Columns -Rows $Rows -CellW $metrics.CellW -CellH $metrics.CellH)) {
         $s = ''
         foreach ($seg in $line) { $s += $seg.T }
         Write-Host $s
@@ -717,7 +800,7 @@ if ($bounds.Width -le 0 -or $bounds.Height -le 0) {
     throw ("画面サイズが不正です (W={0}, H={1})。モニター設定を確認してください。" -f $bounds.Width, $bounds.Height)
 }
 
-$grid = Get-Grid $bounds
+$grid = Get-Grid -B $bounds -Columns $Columns -Rows $Rows
 
 # ---------------------------------------------------------------------------
 # 対話型 UI
@@ -727,10 +810,10 @@ if ([Console]::IsInputRedirected) {
     return
 }
 
-$script:FrameHeight = [Math]::Min(24, [Console]::WindowHeight - 1)
+$script:FrameHeight = $maxFrameRows
 $script:LastFrameRows = 0
-if ($script:FrameHeight -lt 17 -or [Console]::WindowWidth -lt 40) {
-    Write-Host 'コンソールウィンドウを広げてください (最低 高さ 18 行 / 幅 40 桁)。' -ForegroundColor Yellow
+if ($script:FrameHeight -lt 17 -or $consoleDims.Width -lt 40) {
+    Write-Host ('コンソールウィンドウを広げてください (最低 高さ 18 行 / 幅 40 桁。現在: 高さ {0} 行 / 幅 {1} 桁)。' -f $consoleDims.Height, $consoleDims.Width) -ForegroundColor Yellow
     return
 }
 
@@ -743,7 +826,7 @@ $resultRegion = $null
 try {
     [Console]::Clear()
     while (-not $placed) {
-        $region = Invoke-GridSelector
+        $region = Invoke-GridSelector -Columns $Columns -Rows $Rows
         if ($null -eq $region) { break }
 
         $wins = [SnapGridNative]::GetWindows($IncludeMinimized.IsPresent)
@@ -754,7 +837,7 @@ try {
             continue
         }
 
-        $winIndex = Invoke-WindowSelector -Windows $wins -Region $region
+        $winIndex = Invoke-WindowSelector -Windows $wins -Region $region -Columns $Columns -Rows $Rows
         if ($winIndex -lt 0) { continue }  # 区画選択へ戻る
 
         $win = $wins[$winIndex]
