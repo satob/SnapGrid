@@ -47,6 +47,9 @@ powershell -ExecutionPolicy Bypass -File .\SnapGrid.ps1 -IncludeMinimized
 └─────────┴─────────┴─────────┘
 ```
 - **矢印キー**：区画を移動
+- **Space**：拡張選択モードへ（隣り合う区画をまたいだ矩形を指定可能。例: 3 と 6 で縦長、2・3・5・6 で 2×2）
+  - 矢印キーで範囲を指定し、**Space / Enter** で決定
+  - **Esc** で単一区画選択へ戻る
 - **Enter**：決定してウィンドウ選択へ
 - **Esc / Ctrl+C**：中止
 
